@@ -53,8 +53,11 @@ def fetch_top_posts(subreddit_name):
         logger.error(f"Error fetching posts from r/{subreddit_name}: {e}")
         return []
 
-def get_unique_random_post_info(posts):
-    unsent_posts = [post for post in posts if post.id not in sent_posts]
+def get_unique_random_post_info(posts, allow_nsfw=True):
+    unsent_posts = [
+        post for post in posts
+        if post.id not in sent_posts and (allow_nsfw or not post.over_18)
+    ]
     if not unsent_posts:
         return None
     random_post = random.choice(unsent_posts)
@@ -130,10 +133,14 @@ def register_memes(bot: commands.Bot):
                 await interaction.followup.send(f"Could not find any posts in r/{subreddit}. Please check the subreddit name and try again.")
                 return
                 
-            post_info = get_unique_random_post_info(posts)
+            allow_nsfw = getattr(interaction.channel, "is_nsfw", lambda: True)()
+            post_info = get_unique_random_post_info(posts, allow_nsfw=allow_nsfw)
 
             if post_info is None:
-                await interaction.followup.send("No new posts available at the moment. Please try again later.")
+                if not allow_nsfw:
+                    await interaction.followup.send("No new safe-for-work posts available right now. NSFW posts can only be shown in age-restricted channels.")
+                else:
+                    await interaction.followup.send("No new posts available at the moment. Please try again later.")
                 return
 
             # Track post immediately to prevent duplicates from concurrent requests
