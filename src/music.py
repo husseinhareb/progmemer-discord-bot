@@ -1,7 +1,6 @@
 import discord
 from discord.ext import commands
 from discord import app_commands
-from youtubesearchpython import VideosSearch
 from yt_dlp import YoutubeDL
 import aiohttp
 import asyncio
@@ -10,6 +9,18 @@ import logging
 
 # Setup logging
 logger = logging.getLogger(__name__)
+
+
+def format_duration(seconds):
+    """Convert a duration in seconds to a M:SS or H:MM:SS string."""
+    if not seconds:
+        return "Unknown"
+    seconds = int(seconds)
+    hours, remainder = divmod(seconds, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
 
 
 def extract_artist_and_song(title):
@@ -119,47 +130,81 @@ class MusicCog(commands.Cog):
         if thumbnail:
             embed.set_thumbnail(url=thumbnail)
         
+        # discord.py rejects an explicit view=None; only pass view when set
+        send_kwargs = {'embed': embed}
+        if view is not None:
+            send_kwargs['view'] = view
+
         msg = None
         if isinstance(ctx_or_interaction, commands.Context):
-            msg = await ctx_or_interaction.send(embed=embed, view=view)
+            msg = await ctx_or_interaction.send(**send_kwargs)
         else:
             # Handle interaction - check if already responded or deferred
             try:
                 if ctx_or_interaction.response.is_done():
                     # Already responded, use followup
-                    msg = await ctx_or_interaction.followup.send(embed=embed, view=view)
+                    msg = await ctx_or_interaction.followup.send(**send_kwargs)
                 else:
-                    await ctx_or_interaction.response.send_message(embed=embed, view=view)
+                    await ctx_or_interaction.response.send_message(**send_kwargs)
                     # interaction.response.send_message returns None;
                     # fetch the actual message so the view can edit it on timeout
                     msg = await ctx_or_interaction.original_response()
             except discord.errors.InteractionResponded:
-                msg = await ctx_or_interaction.followup.send(embed=embed, view=view)
+                msg = await ctx_or_interaction.followup.send(**send_kwargs)
         
         # Store message reference on the view so on_timeout can disable buttons
         if view is not None and msg is not None:
             view.message = msg
 
+    def _yt_search(self, query, limit):
+        """Search YouTube via yt-dlp, returning a list of flat entry dicts.
+
+        Handles both search terms and direct video URLs. Uses flat extraction
+        so it stays fast enough for slash-command autocomplete.
+        """
+        opts = {
+            'quiet': True,
+            'no_warnings': True,
+            'extract_flat': 'in_playlist',
+            'skip_download': True,
+            'default_search': f'ytsearch{limit}',
+        }
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(query, download=False)
+        if not info:
+            return []
+        entries = info.get('entries')
+        if entries is not None:
+            return [entry for entry in entries if entry]
+        return [info]  # direct URL resolves to a single video
+
+    @staticmethod
+    def _entry_to_song(entry):
+        """Normalize a yt-dlp entry into the song dict used by the queue."""
+        video_id = entry.get('id')
+        link = (
+            f"https://www.youtube.com/watch?v={video_id}"
+            if video_id else entry.get('webpage_url') or entry.get('url')
+        )
+        thumbnails = entry.get('thumbnails') or []
+        thumbnail = thumbnails[-1].get('url') if thumbnails else entry.get('thumbnail')
+        return {
+            'source': link,
+            'title': entry.get('title', 'Unknown'),
+            'duration': format_duration(entry.get('duration')),
+            'thumbnail': thumbnail,
+        }
+
     def search_yt(self, item):
         logger.debug(f"search_yt: Searching YouTube for '{item}'")
         try:
-            search = VideosSearch(item, limit=1)
-            results = search.result()["result"]
-            if not results:
+            entries = self._yt_search(item, limit=1)
+            if not entries:
                 logger.warning("search_yt: No results found")
                 return None
-            result = results[0]
-            logger.debug(f"search_yt: Found video -> Title: {result['title']}, Link: {result['link']}")
-            thumbnails = result.get("thumbnails")
-            thumbnail_url = None
-            if thumbnails and len(thumbnails) > 0:
-                thumbnail_url = thumbnails[0].get("url")
-            return {
-                'source': result["link"],
-                'title': result["title"],
-                'duration': result["duration"],
-                'thumbnail': thumbnail_url
-            }
+            song = self._entry_to_song(entries[0])
+            logger.debug(f"search_yt: Found video -> Title: {song['title']}, Link: {song['source']}")
+            return song
         except Exception as e:
             logger.error(f"search_yt: Failed to find or parse results. Error: {e}")
             return None
@@ -281,14 +326,17 @@ class MusicCog(commands.Cog):
             return []
         try:
             loop = asyncio.get_running_loop()
-            def _search():
-                search = VideosSearch(current, limit=5)
-                return search.result()["result"]
-            results = await loop.run_in_executor(None, _search)
-            return [
-                app_commands.Choice(name=f"{video['title'][:80]} - {video['duration']}", value=video["link"])
-                for video in results
-            ]
+            entries = await loop.run_in_executor(None, self._yt_search, current, 5)
+            choices = []
+            for entry in entries:
+                song = self._entry_to_song(entry)
+                choices.append(
+                    app_commands.Choice(
+                        name=f"{song['title'][:80]} - {song['duration']}",
+                        value=song['source'],
+                    )
+                )
+            return choices
         except Exception as e:
             logger.error(f"play_autocomplete: Error during autocomplete: {e}")
             return []
