@@ -2,6 +2,7 @@ praw
 prawcore
 requests
 discord.py
+davey
 yt-dlp
 PyNaCl
 beautifulsoup4
