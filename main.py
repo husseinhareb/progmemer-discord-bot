@@ -53,7 +53,9 @@ def get_prefix(bot, message):
         return guild_prefixes[message.guild.id]
     return DEFAULT_PREFIX
 
-bot = commands.Bot(command_prefix=get_prefix, intents=intents, help_command=None)
+# commands echo user text (tasks, cities, prefixes): never let that ping @everyone or roles
+bot = commands.Bot(command_prefix=get_prefix, intents=intents, help_command=None,
+                   allowed_mentions=discord.AllowedMentions(everyone=False, roles=False))
 _tree_synced = False
 
 # Initialize database at startup
@@ -78,6 +80,18 @@ async def on_ready():
             _tree_synced = True
         except Exception as e:
             logger.error(f"Failed to sync commands: {e}")
+
+@bot.event
+async def on_command_error(ctx, error):
+    # typos are not errors; commands with their own handler already replied
+    if isinstance(error, commands.CommandNotFound) or (ctx.command and ctx.command.has_error_handler()):
+        return
+    if isinstance(error, commands.UserInputError):
+        await ctx.send(f"Usage: `{ctx.clean_prefix}{ctx.command.qualified_name} {ctx.command.signature}`")
+    elif isinstance(error, commands.CheckFailure):
+        await ctx.send(str(error))
+    else:
+        logger.error("Ignoring exception in command %s", ctx.command, exc_info=error)
 
 @bot.tree.command(name="hello", description="Greet the bot.")
 async def hello(interaction: discord.Interaction):
@@ -112,14 +126,33 @@ async def main():
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, lambda: asyncio.ensure_future(shutdown(bot)))
 
+        await wait_for_dns()
         await bot.start(TOKEN)
+
+async def wait_for_dns(host="discord.com", attempts=10):
+    """Wait for DNS at boot: a user service can't order itself after network-online.target.
+
+    Probing DNS instead of retrying bot.login() avoids leaking one aiohttp session per failed login.
+    """
+    delay = 2
+    for attempt in range(1, attempts + 1):
+        try:
+            await asyncio.get_running_loop().getaddrinfo(host, 443)
+            return
+        except OSError as e:
+            if attempt == attempts:
+                raise
+            logger.warning("DNS not ready (%s), retrying in %ss (%d/%d)", e, delay, attempt, attempts)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 30)
 
 async def shutdown(bot):
     """Gracefully disconnect voice clients and close the bot."""
     logger.info("Shutting down...")
     for vc in bot.voice_clients:
         try:
-            await vc.disconnect(force=True)
+            # a stuck voice handshake can hang disconnect forever, blocking shutdown
+            await asyncio.wait_for(vc.disconnect(force=True), timeout=5)
         except Exception:
             pass
     await bot.close()

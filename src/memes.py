@@ -44,14 +44,9 @@ def fetch_top_posts(subreddit_name):
     if reddit is None:
         logger.warning("Reddit API not configured")
         return []
-    try:
-        subreddit = reddit.subreddit(subreddit_name)
-        top_posts = list(subreddit.top(time_filter='month', limit=100))
-        top_posts = [post for post in top_posts if not post.stickied]
-        return top_posts
-    except Exception as e:
-        logger.error(f"Error fetching posts from r/{subreddit_name}: {e}")
-        return []
+    # errors propagate so the /meme handler can tell not-found, private and auth failures apart
+    top_posts = reddit.subreddit(subreddit_name).top(time_filter='month', limit=100)
+    return [post for post in top_posts if not post.stickied]
 
 def get_unique_random_post_info(posts, allow_nsfw=True):
     unsent_posts = [
@@ -121,7 +116,7 @@ def register_memes(bot: commands.Bot):
     @app_commands.autocomplete(subreddit=subreddit_autocomplete)
     async def meme(interaction: discord.Interaction, subreddit: str = POPULAR_SUBREDDITS[0]):
         # Clean the subreddit name (remove r/ prefix if present)
-        subreddit = subreddit.strip().replace('r/', '')
+        subreddit = subreddit.strip().removeprefix('/').removeprefix('r/')
         
         try:
             # Defer the response to prevent timeout for slow requests
@@ -133,7 +128,8 @@ def register_memes(bot: commands.Bot):
                 await interaction.followup.send(f"Could not find any posts in r/{subreddit}. Please check the subreddit name and try again.")
                 return
                 
-            allow_nsfw = getattr(interaction.channel, "is_nsfw", lambda: True)()
+            # unknown channel types (DMs, uncached channels) count as SFW
+            allow_nsfw = getattr(interaction.channel, "is_nsfw", lambda: False)()
             post_info = get_unique_random_post_info(posts, allow_nsfw=allow_nsfw)
 
             if post_info is None:
@@ -148,7 +144,8 @@ def register_memes(bot: commands.Bot):
 
             # Set embed color based on NSFW status
             embed_color = discord.Color.red() if post_info.get('nsfw', False) else discord.Color.blue()
-            embed = discord.Embed(title=post_info['title'], url=post_info['url'], color=embed_color)
+            # Reddit titles go up to 300 chars, embed titles to 256
+            embed = discord.Embed(title=post_info['title'][:256], url=post_info['url'], color=embed_color)
             
             # Add NSFW warning if applicable
             if post_info.get('nsfw', False):
@@ -168,7 +165,7 @@ def register_memes(bot: commands.Bot):
             error_message = str(e).lower()
             if 'redirect' in error_message or 'not found' in error_message or '404' in error_message:
                 await interaction.followup.send(f"❌ Subreddit r/{subreddit} not found. Please check the spelling and try again.", ephemeral=True)
-            elif 'private' in error_message or 'forbidden' in error_message:
+            elif 'private' in error_message or 'forbidden' in error_message or '403' in error_message:
                 await interaction.followup.send(f"❌ r/{subreddit} is private or restricted. Try a different subreddit.", ephemeral=True)
             else:
                 logger.error(f"Error fetching from r/{subreddit}: {e}")

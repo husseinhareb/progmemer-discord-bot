@@ -135,7 +135,8 @@ Use `/` commands for more features: /hello, /say, /joke, /meme, /weather, /roll,
         sent_count = 0
         for text_channel in channels:
             try:
-                await text_channel.send(msg)
+                # admin broadcast: keep @everyone/role pings working despite the bot-wide block
+                await text_channel.send(msg, allowed_mentions=discord.AllowedMentions.all())
                 sent_count += 1
             except discord.Forbidden:
                 pass  # Skip channels where we lost permission

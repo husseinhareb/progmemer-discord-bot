@@ -91,13 +91,19 @@ def update_task_status(task_id, new_status, user_id=None):
             c.execute("UPDATE tasks SET status = ? WHERE id = ?", (new_status, task_id))
         if c.rowcount == 0:
             logger.warning(f"Task ID {task_id} not found or not owned by user.")
-        else:
-            logger.info(f"Task ID {task_id} successfully updated to status '{new_status}'.")
+            return False
+        logger.info(f"Task ID {task_id} successfully updated to status '{new_status}'.")
+        return True
+
+
+def _fit(message):
+    """Clip to Discord's 2000-character message limit."""
+    return message if len(message) <= 2000 else message[:1990] + "\n..."
 
 
 def add_note(bot: commands.Bot):
     @bot.tree.command(name="add", description="Add a task")
-    async def add_note_(interaction: discord.Interaction, task: str):
+    async def add_note_(interaction: discord.Interaction, task: app_commands.Range[str, 1, 200]):  # same limit as EditTaskModal
         await interaction.response.defer()
         user = interaction.user
         user_id = user.id
@@ -143,7 +149,7 @@ def get_note(bot: commands.Bot):
         if tasks:
             tasks_message = "\n".join(f"{index + 1}. {status_emojis.get(status, '❓')} {task}" 
                                      for index, (task_id, task, status) in enumerate(tasks))
-            await interaction.followup.send(f"Here are your tasks for {task_date}:\n{tasks_message}")
+            await interaction.followup.send(_fit(f"Here are your tasks for {task_date}:\n{tasks_message}"))
         else:
             await interaction.followup.send(f"You have no tasks for {task_date}.")
 
@@ -157,7 +163,9 @@ async def update_task_status_command(interaction: discord.Interaction, task_id: 
     # Ensure database exists
     ensure_db_exists()
 
-    update_task_status(task_id, status, user_id=user_id)
+    if not update_task_status(task_id, status, user_id=user_id):
+        await interaction.response.send_message("That task no longer exists or is not yours.", ephemeral=True)
+        return
 
     # Re-fetch tasks to reflect updated status
     tasks = get_tasks_by_user(user_id, today, guild_id=guild_id)
@@ -165,7 +173,7 @@ async def update_task_status_command(interaction: discord.Interaction, task_id: 
     if tasks:
         tasks_message = "\n".join(f"{index + 1}. {status_emojis.get(task_status, '❓')} {task_name}" 
                                  for index, (tid, task_name, task_status) in enumerate(tasks))
-        await interaction.response.send_message(f"Task status updated to '{status}'.\n\nHere are your tasks for today:\n{tasks_message}")
+        await interaction.response.send_message(_fit(f"Task status updated to '{status}'.\n\nHere are your tasks for today:\n{tasks_message}"))
     else:
         await interaction.response.send_message(f"Task status updated to '{status}'.")
 
